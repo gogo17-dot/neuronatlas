@@ -63,9 +63,13 @@ const panelName = document.getElementById("panel-name");
 const panelDesc = document.getElementById("panel-desc");
 const closeBtn = document.getElementById("panel-close");
 
+/** Part key for the open info panel — keeps hover tooltip text in sync when picking through (double-click). */
+let panelOpenPickLabel = null;
+
 if (closeBtn && panel) {
   closeBtn.addEventListener("click", () => {
     panel.style.right = "-320px";
+    panelOpenPickLabel = null;
   });
 }
 
@@ -76,36 +80,66 @@ function setLang(lang) {
 
   const btnEn = document.getElementById("btn-en");
   const btnAz = document.getElementById("btn-az");
+  const dayChrome = document.body.classList.contains("atlas-day");
+  const activeBg = dayChrome ? "rgba(224, 90, 16, 0.18)" : "rgba(255,255,255,0.12)";
+  const activeFg = dayChrome ? "#2a1a08" : "#ffffff";
+  const idleFg = dayChrome ? "rgba(42, 26, 8, 0.42)" : "rgba(255,255,255,0.4)";
   if (btnEn) {
-    btnEn.style.background = lang === "en" ? "rgba(255,255,255,0.12)" : "transparent";
-    btnEn.style.color = lang === "en" ? "#ffffff" : "rgba(255,255,255,0.4)";
+    btnEn.style.background = lang === "en" ? activeBg : "transparent";
+    btnEn.style.color = lang === "en" ? activeFg : idleFg;
   }
   if (btnAz) {
-    btnAz.style.background = lang === "az" ? "rgba(255,255,255,0.12)" : "transparent";
-    btnAz.style.color = lang === "az" ? "#ffffff" : "rgba(255,255,255,0.4)";
+    btnAz.style.background = lang === "az" ? activeBg : "transparent";
+    btnAz.style.color = lang === "az" ? activeFg : idleFg;
   }
 
-  const currentName = panelName ? panelName.textContent : "";
-  if (currentName && panelName && panelDesc) {
-    const descriptions = lang === "en" ? PART_DESCRIPTIONS : PART_DESCRIPTIONS_AZ;
+  try {
+    localStorage.setItem("neyron_lang", lang);
+  } catch (e) {}
 
-    for (const key in PART_DESCRIPTIONS) {
-      if (
-        PART_DESCRIPTIONS[key].name === currentName ||
-        PART_DESCRIPTIONS_AZ[key]?.name === currentName
-      ) {
-        const data = descriptions[key];
-        if (data) {
-          panelName.textContent = data.name;
-          panelDesc.textContent = data.desc;
+  const descriptions = lang === "en" ? PART_DESCRIPTIONS : PART_DESCRIPTIONS_AZ;
+  /** Prefer the mesh key from the last click (incl. double-click depth) so title + body stay aligned. */
+  if (panelOpenPickLabel && panelName && panelDesc) {
+    const data = descriptions[panelOpenPickLabel];
+    if (data) {
+      panelName.textContent = data.name;
+      panelDesc.textContent = data.desc;
+    }
+  } else {
+    const currentName = panelName ? panelName.textContent : "";
+    if (currentName && panelName && panelDesc) {
+      for (const key in PART_DESCRIPTIONS) {
+        if (
+          PART_DESCRIPTIONS[key].name === currentName ||
+          PART_DESCRIPTIONS_AZ[key]?.name === currentName
+        ) {
+          const data = descriptions[key];
+          if (data) {
+            panelName.textContent = data.name;
+            panelDesc.textContent = data.desc;
+          }
+          break;
         }
-        break;
       }
+    }
+  }
+  if (panelOpenPickLabel) {
+    const tip = document.querySelector(".neyron-hover-tooltip");
+    if (tip) {
+      tip.textContent = tooltipNames[lang][panelOpenPickLabel] || panelOpenPickLabel;
     }
   }
 }
 
 window.setLang = setLang;
+
+function clientToNdc(clientX, clientY, canvasEl, target) {
+  const r = canvasEl.getBoundingClientRect();
+  const w = Math.max(1, r.width);
+  const h = Math.max(1, r.height);
+  target.x = ((clientX - r.left) / w) * 2 - 1;
+  target.y = -((clientY - r.top) / h) * 2 + 1;
+}
 
 const tooltipNames = {
   en: {
@@ -140,12 +174,170 @@ const tooltipNames = {
   },
 };
 
+/** Matches NEYRON opening hero neuron (day). */
+const NEYRON_DAY_PHYS = {
+  color: 0xc93840,
+  emissive: 0x501820,
+  emissiveIntensity: 0.26,
+  roughness: 0.34,
+  metalness: 0.52,
+  clearcoat: 0.16,
+  clearcoatRoughness: 0.42,
+};
+
+const nightMaterialSnapshots = new WeakMap();
+
+function snapshotMaterialState(m) {
+  if (m.isMeshPhysicalMaterial) {
+    return {
+      t: "physical",
+      color: m.color.getHex(),
+      emissive: m.emissive.getHex(),
+      emissiveIntensity: m.emissiveIntensity,
+      roughness: m.roughness,
+      metalness: m.metalness,
+      clearcoat: m.clearcoat,
+      clearcoatRoughness: m.clearcoatRoughness,
+      transparent: m.transparent,
+      opacity: m.opacity,
+      transmission: m.transmission,
+      ior: m.ior,
+      thickness: m.thickness,
+      depthWrite: m.depthWrite,
+      side: m.side,
+    };
+  }
+  if (m.isMeshBasicMaterial) {
+    return { t: "basic", color: m.color.getHex(), opacity: m.opacity, transparent: m.transparent };
+  }
+  return null;
+}
+
+function restoreMaterialState(m, snap) {
+  if (!snap) return;
+  if (snap.t === "physical" && m.isMeshPhysicalMaterial) {
+    m.color.setHex(snap.color);
+    m.emissive.setHex(snap.emissive);
+    m.emissiveIntensity = snap.emissiveIntensity;
+    m.roughness = snap.roughness;
+    m.metalness = snap.metalness;
+    m.clearcoat = snap.clearcoat;
+    m.clearcoatRoughness = snap.clearcoatRoughness;
+    m.transparent = snap.transparent;
+    m.opacity = snap.opacity;
+    m.transmission = snap.transmission;
+    m.ior = snap.ior;
+    m.thickness = snap.thickness;
+    m.depthWrite = snap.depthWrite;
+    m.side = snap.side;
+  } else if (snap.t === "basic" && m.isMeshBasicMaterial) {
+    m.color.setHex(snap.color);
+    m.opacity = snap.opacity;
+    m.transparent = snap.transparent;
+  }
+}
+
+function applyDayPhysicalHeroLook(m) {
+  if (!m.isMeshPhysicalMaterial) return;
+  m.color.setHex(NEYRON_DAY_PHYS.color);
+  m.emissive.setHex(NEYRON_DAY_PHYS.emissive);
+  m.emissiveIntensity = NEYRON_DAY_PHYS.emissiveIntensity;
+  m.roughness = NEYRON_DAY_PHYS.roughness;
+  m.metalness = NEYRON_DAY_PHYS.metalness;
+  m.clearcoat = NEYRON_DAY_PHYS.clearcoat;
+  m.clearcoatRoughness = NEYRON_DAY_PHYS.clearcoatRoughness;
+  m.transmission = 0;
+  if (m.opacity < 0.98) {
+    m.transparent = true;
+    m.opacity = 0.28;
+    m.depthWrite = false;
+  } else {
+    m.opacity = 1;
+    m.transparent = false;
+    m.depthWrite = true;
+  }
+}
+
+/** Day background + pulse particles (stars, net nodes, axon pulse). */
+const ATLAS_DAY_PARTICLE_ORANGE = 0xff8a2e;
+const ATLAS_DAY_PARTICLE_ORANGE_SOFT = 0xffa04a;
+const ATLAS_DAY_PARTICLE_LINE = 0xe05a10;
+
+/** Dendritic spine: unlit only (`MeshBasicMaterial`) — green neon night, orange day; never transparent. */
+const SPINE_COLOR_NIGHT = 0x39ff14;
+const SPINE_COLOR_DAY = 0xff7700;
+
+/** NEYRON day accent — dendrites & spines (matches hero orange tone). */
+const NEYRON_DAY_DENDRITE = {
+  color: 0xe05a10,
+  emissive: 0x502208,
+  emissiveIntensity: 0.34,
+  roughness: 0.34,
+  metalness: 0.48,
+  clearcoat: 0.18,
+  clearcoatRoughness: 0.4,
+};
+
+function applyDayDendriteSpineLook(m) {
+  if (!m.isMeshPhysicalMaterial) return;
+  m.color.setHex(NEYRON_DAY_DENDRITE.color);
+  m.emissive.setHex(NEYRON_DAY_DENDRITE.emissive);
+  m.emissiveIntensity = NEYRON_DAY_DENDRITE.emissiveIntensity;
+  m.roughness = NEYRON_DAY_DENDRITE.roughness;
+  m.metalness = NEYRON_DAY_DENDRITE.metalness;
+  m.clearcoat = NEYRON_DAY_DENDRITE.clearcoat;
+  m.clearcoatRoughness = NEYRON_DAY_DENDRITE.clearcoatRoughness;
+  m.transmission = 0;
+  m.opacity = 1;
+  m.transparent = false;
+  m.depthWrite = true;
+}
+
+window.addEventListener("message", (e) => {
+  const d = e.data;
+  if (!d || d.source !== "neyron-parent" || d.type !== "theme") return;
+  if (d.theme !== "day" && d.theme !== "night") return;
+  if (typeof window.__neuronAtlasApplyTheme === "function") {
+    window.__neuronAtlasApplyTheme(d.theme);
+  }
+});
+
 function random(a, b) {
   return a + Math.random() * (b - a);
 }
 
 function lerpVec(a, b, t) {
   return a.clone().lerp(b, t);
+}
+
+/** First labeled ancestor (same chain `userData.label` uses for picking). */
+function findRootLabelMesh(obj) {
+  let o = obj;
+  while (o) {
+    if (o.userData && o.userData.label) {
+      return o;
+    }
+    o = o.parent;
+  }
+  return null;
+}
+
+/** One ray entry per distinct labeled object (drops duplicate front/back hits on the same mesh). */
+function buildOrderedUniqueLabelHits(intersections) {
+  const out = [];
+  let lastRoot = null;
+  for (let i = 0; i < intersections.length; i++) {
+    const rootM = findRootLabelMesh(intersections[i].object);
+    if (!rootM) {
+      continue;
+    }
+    if (rootM === lastRoot) {
+      continue;
+    }
+    out.push(intersections[i]);
+    lastRoot = rootM;
+  }
+  return out;
 }
 
 /**
@@ -185,6 +377,7 @@ function init() {
   root.appendChild(wrap);
 
   const tooltip = document.createElement("div");
+  tooltip.className = "neyron-hover-tooltip";
   tooltip.style.cssText = `
     position: fixed;
     background: rgba(255,255,255,0.08);
@@ -203,37 +396,44 @@ function init() {
   document.body.appendChild(tooltip);
 
   const scene = new THREE.Scene();
-  const bgColor = 0x000000;
-  scene.background = new THREE.Color(bgColor);
-  scene.fog = new THREE.FogExp2(bgColor, 0.008);
+  const nightBg = 0x000000;
+  scene.background = new THREE.Color(nightBg);
+  const fog = new THREE.FogExp2(nightBg, 0.008);
+  scene.fog = fog;
 
-  const camera = new THREE.PerspectiveCamera(
-    45,
-    window.innerWidth / window.innerHeight,
-    0.1,
-    500
-  );
+  const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 500);
   camera.position.set(0, 2, 16);
 
   const renderer = new THREE.WebGLRenderer({
     antialias: true,
     powerPreference: "high-performance",
   });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-  renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.25;
   wrap.appendChild(renderer.domElement);
 
+  const ndcScratch = new THREE.Vector2();
+
+  function syncCanvasSize() {
+    const rect = wrap.getBoundingClientRect();
+    const w = Math.max(1, Math.floor(rect.width));
+    const h = Math.max(1, Math.floor(rect.height));
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    renderer.setSize(w, h);
+  }
+  syncCanvasSize();
+  const resizeObs = new ResizeObserver(() => syncCanvasSize());
+  resizeObs.observe(wrap);
+  window.addEventListener("resize", syncCanvasSize);
+
   renderer.domElement.addEventListener("click", (e) => {
-    const mouse = new THREE.Vector2(
-      (e.clientX / window.innerWidth) * 2 - 1,
-      -(e.clientY / window.innerHeight) * 2 + 1
-    );
+    clientToNdc(e.clientX, e.clientY, renderer.domElement, ndcScratch);
 
     const clickRaycaster = new THREE.Raycaster();
-    clickRaycaster.setFromCamera(mouse, camera);
+    clickRaycaster.setFromCamera(ndcScratch, camera);
 
     const allMeshes = [];
     scene.traverse((obj) => {
@@ -245,14 +445,55 @@ function init() {
     const hits = clickRaycaster.intersectObjects(allMeshes, false);
 
     if (hits.length > 0) {
-      const label = hits[0].object.userData.label;
+      const stack = buildOrderedUniqueLabelHits(hits);
+      if (stack.length === 0) {
+        return;
+      }
+      /** `e.detail`: 1 = front hit, 2+ = next distinct labeled object along the ray (double-click). */
+      const detail = e.detail || 1;
+      const pickIndex =
+        stack.length === 1 ? 0 : (detail - 1) % stack.length;
+      const rootPick = findRootLabelMesh(stack[pickIndex].object);
+      const label = rootPick ? rootPick.userData.label : null;
+      if (!label) {
+        return;
+      }
       const descriptions = currentLang === "en" ? PART_DESCRIPTIONS : PART_DESCRIPTIONS_AZ;
       const data = descriptions[label];
       if (data && panel && panelName && panelDesc) {
+        panelOpenPickLabel = label;
         panelName.textContent = data.name;
         panelDesc.textContent = data.desc;
         panel.style.right = "0px";
       }
+    }
+  });
+
+  /** Native double-click: pick second distinct structure along ray (same as 2nd click `detail`). */
+  renderer.domElement.addEventListener("dblclick", (e) => {
+    clientToNdc(e.clientX, e.clientY, renderer.domElement, ndcScratch);
+    const cr = new THREE.Raycaster();
+    cr.setFromCamera(ndcScratch, camera);
+    const pickMeshes = [];
+    scene.traverse((obj) => {
+      if (obj.isMesh && obj.userData.label) {
+        pickMeshes.push(obj);
+      }
+    });
+    const dh = cr.intersectObjects(pickMeshes, false);
+    if (!dh.length) return;
+    const st = buildOrderedUniqueLabelHits(dh);
+    if (st.length < 2) return;
+    const root2 = findRootLabelMesh(st[1].object);
+    const lab2 = root2 ? root2.userData.label : null;
+    if (!lab2) return;
+    const descriptions2 = currentLang === "en" ? PART_DESCRIPTIONS : PART_DESCRIPTIONS_AZ;
+    const data2 = descriptions2[lab2];
+    if (data2 && panel && panelName && panelDesc) {
+      panelOpenPickLabel = lab2;
+      panelName.textContent = data2.name;
+      panelDesc.textContent = data2.desc;
+      panel.style.right = "0px";
     }
   });
 
@@ -261,6 +502,9 @@ function init() {
   controls.dampingFactor = 0.05;
   controls.autoRotate = true;
   controls.autoRotateSpeed = 0.35;
+  if ("enableDollyOnDoubleClick" in controls) {
+    controls.enableDollyOnDoubleClick = false;
+  }
   controls.mouseButtons = {
     LEFT: THREE.MOUSE.ROTATE,
     MIDDLE: THREE.MOUSE.DOLLY,
@@ -424,12 +668,25 @@ function init() {
     emissiveIntensity: 0.25,
     roughness: 0.5,
   });
-  const spineMat = new THREE.MeshPhysicalMaterial({
-    color: 0x5dcaa5,
-    emissive: 0x0a2a1a,
-    emissiveIntensity: 0.25,
-    roughness: 0.5,
+  const spineMat = new THREE.MeshBasicMaterial({
+    color: SPINE_COLOR_NIGHT,
+    transparent: false,
+    opacity: 1,
+    fog: false,
+    toneMapped: false,
+    depthTest: true,
+    depthWrite: true,
   });
+  spineMat.name = "dendritic_spine_unlit";
+  spineMat.toneMapped = false;
+
+  function applyDendriticSpineSurfaceColors(isDay) {
+    spineMat.color.setHex(isDay ? SPINE_COLOR_DAY : SPINE_COLOR_NIGHT);
+    spineMat.transparent = false;
+    spineMat.opacity = 1;
+    spineMat.depthWrite = true;
+    spineMat.depthTest = true;
+  }
 
   const spineGeomShared = new THREE.SphereGeometry(0.035, 10, 10);
 
@@ -674,8 +931,10 @@ function init() {
   controls.update();
 
   // --- 10. LIGHTING ---
-  scene.add(new THREE.AmbientLight(0x1a3050, 2.05));
-  scene.add(new THREE.HemisphereLight(0x8eb4d4, 0x0c1828, 0.65));
+  const ambLight = new THREE.AmbientLight(0x1a3050, 2.05);
+  scene.add(ambLight);
+  const hemiLight = new THREE.HemisphereLight(0x8eb4d4, 0x0c1828, 0.65);
+  scene.add(hemiLight);
 
   const somaGlow = new THREE.PointLight(0x7ecfb3, 4.2, 24);
   somaGlow.position.set(0, 0, 0);
@@ -779,6 +1038,162 @@ function init() {
   const stars = new THREE.Points(starGeom, starMat);
   scene.add(stars);
 
+  function registerNightMaterialsFromGroup(group) {
+    group.traverse((o) => {
+      if (!o.isMesh || !o.material) return;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const mat of mats) {
+        if (nightMaterialSnapshots.has(mat)) continue;
+        const s = snapshotMaterialState(mat);
+        if (s) nightMaterialSnapshots.set(mat, s);
+      }
+    });
+  }
+
+  registerNightMaterialsFromGroup(neuronGroup);
+
+  let atlasViewTheme = "night";
+
+  function updateThemeToggleChrome() {
+    const el = document.getElementById("theme-toggle");
+    if (!el) return;
+    el.textContent = atlasViewTheme === "day" ? "Night" : "Day";
+    el.setAttribute(
+      "aria-label",
+      atlasViewTheme === "day" ? "Switch to night mode" : "Switch to day mode"
+    );
+  }
+
+  function applyAtlasTheme(theme) {
+    const isDay = theme === "day";
+    atlasViewTheme = theme;
+    document.body.classList.toggle("atlas-day", isDay);
+    document.documentElement.classList.toggle("atlas-day", isDay);
+    try {
+      document.documentElement.setAttribute("data-theme", isDay ? "day" : "night");
+    } catch (e) {}
+
+    if (isDay) {
+      scene.background.setHex(0xffffff);
+      fog.color.setHex(0xffffff);
+      fog.density = 0.0016;
+      starMat.color.setHex(ATLAS_DAY_PARTICLE_ORANGE);
+      starMat.opacity = 0.52;
+      netNodeMat.color.setHex(ATLAS_DAY_PARTICLE_ORANGE_SOFT);
+      netNodeMat.opacity = 0.64;
+      lineMat.color.setHex(ATLAS_DAY_PARTICLE_LINE);
+      lineMat.opacity = 0.16;
+      accentLight.color.setHex(ATLAS_DAY_PARTICLE_ORANGE_SOFT);
+      accentLight.intensity = 0.95;
+      renderer.toneMappingExposure = 1.05;
+      ambLight.color.setHex(0xffffff);
+      ambLight.intensity = 0.58;
+      hemiLight.color.setHex(0xfffaf6);
+      hemiLight.groundColor.setHex(0xf0ebe6);
+      hemiLight.intensity = 0.62;
+      somaGlow.color.setHex(0xffb088);
+      somaGlow.intensity = 3.2;
+      somaInteriorLight.color.setHex(0xffaa88);
+      somaInteriorLight.intensity = 1.35;
+      dirLight.color.setHex(0xfff5f0);
+      dirLight.intensity = 2.2;
+      fillLight.color.setHex(0xffffff);
+      fillLight.intensity = 0.58;
+      neuronGroup.traverse((o) => {
+        if (!o.isMesh || !o.material) return;
+        const lab = o.userData.label;
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const mat of mats) {
+          if (mat.isMeshPhysicalMaterial) {
+            if (lab === "Dendrites") {
+              applyDayDendriteSpineLook(mat);
+            } else {
+              applyDayPhysicalHeroLook(mat);
+            }
+          } else if (
+            mat.isMeshBasicMaterial &&
+            mat !== pulseCoreMat &&
+            mat !== pulseHaloMat &&
+            mat !== spineMat
+          ) {
+            mat.color.setHex(0xe05a10);
+            if (mat.opacity < 1) mat.opacity = 0.2;
+          }
+        }
+      });
+      applyDendriticSpineSurfaceColors(true);
+      pulseCoreMat.color.setHex(ATLAS_DAY_PARTICLE_ORANGE);
+      pulseHaloMat.color.setHex(ATLAS_DAY_PARTICLE_ORANGE_SOFT);
+      pulseLight.color.setHex(ATLAS_DAY_PARTICLE_ORANGE);
+    } else {
+      scene.background.setHex(nightBg);
+      fog.color.setHex(nightBg);
+      fog.density = 0.008;
+      starMat.color.setHex(0xc8dcff);
+      starMat.opacity = 0.8;
+      netNodeMat.color.setHex(0x00ffcc);
+      netNodeMat.opacity = 0.35;
+      lineMat.color.setHex(0x00ffcc);
+      lineMat.opacity = 0.06;
+      pulseCoreMat.color.setHex(0x00ffcc);
+      pulseHaloMat.color.setHex(0x00ffcc);
+      pulseLight.color.setHex(0x00ffcc);
+      accentLight.color.setHex(0x00ffcc);
+      accentLight.intensity = 1.15;
+      renderer.toneMappingExposure = 1.25;
+      ambLight.color.setHex(0x1a3050);
+      ambLight.intensity = 2.05;
+      hemiLight.color.setHex(0x8eb4d4);
+      hemiLight.groundColor.setHex(0x0c1828);
+      hemiLight.intensity = 0.65;
+      somaGlow.color.setHex(0x7ecfb3);
+      somaGlow.intensity = 4.2;
+      somaInteriorLight.color.setHex(0x7ecfb3);
+      somaInteriorLight.intensity = 1.5;
+      dirLight.color.setHex(0x9ed0f0);
+      dirLight.intensity = 2.45;
+      fillLight.color.setHex(0xa8c8e8);
+      fillLight.intensity = 1.1;
+      neuronGroup.traverse((o) => {
+        if (!o.isMesh || !o.material) return;
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const mat of mats) {
+          restoreMaterialState(mat, nightMaterialSnapshots.get(mat));
+        }
+      });
+      applyDendriticSpineSurfaceColors(false);
+    }
+    if (typeof setLang === "function") setLang(currentLang);
+    updateThemeToggleChrome();
+  }
+
+  window.__neuronAtlasApplyTheme = applyAtlasTheme;
+
+  {
+    const qsTheme = new URLSearchParams(window.location.search);
+    let initialTheme = "night";
+    const ut = qsTheme.get("theme");
+    if (ut === "day" || ut === "night") initialTheme = ut;
+    else {
+      try {
+        const lsT = localStorage.getItem("neyron_theme");
+        if (lsT === "day" || lsT === "night") initialTheme = lsT;
+      } catch (e) {}
+    }
+    applyAtlasTheme(initialTheme);
+  }
+
+  const themeToggle = document.getElementById("theme-toggle");
+  if (themeToggle) {
+    themeToggle.addEventListener("click", () => {
+      const next = atlasViewTheme === "day" ? "night" : "day";
+      applyAtlasTheme(next);
+      try {
+        localStorage.setItem("neyron_theme", next);
+      } catch (e) {}
+    });
+  }
+
   scene.traverse((obj) => {
     if (obj.isMesh) {
       if (obj === soma) {
@@ -796,12 +1211,11 @@ function init() {
   let lastClientY = -1;
 
   function onPointerMove(event) {
-    pointerNdc.x = (event.clientX / window.innerWidth) * 2 - 1;
-    pointerNdc.y = -(event.clientY / window.innerHeight) * 2 + 1;
+    clientToNdc(event.clientX, event.clientY, renderer.domElement, pointerNdc);
     lastClientX = event.clientX;
     lastClientY = event.clientY;
   }
-  window.addEventListener("mousemove", onPointerMove);
+  renderer.domElement.addEventListener("mousemove", onPointerMove);
 
   renderer.domElement.addEventListener("pointerdown", () => {
     controls.autoRotate = false;
@@ -822,7 +1236,11 @@ function init() {
     requestAnimationFrame(animate);
     const time = clock.getElapsedTime();
 
-    somaGlow.intensity = 3.6 + 1.1 * Math.sin(time * 1.4);
+    if (atlasViewTheme === "day") {
+      somaGlow.intensity = 2.85 + 0.55 * Math.sin(time * 1.4);
+    } else {
+      somaGlow.intensity = 3.6 + 1.1 * Math.sin(time * 1.4);
+    }
 
     pulseT += 0.003;
     if (pulseT >= 1.0) pulseT -= 1.0;
@@ -852,7 +1270,14 @@ function init() {
 
     raycaster.setFromCamera(pointerNdc, camera);
     const hits = raycaster.intersectObjects(rayMeshes, false);
-    if (hits.length > 0 && hits[0].object.userData.label) {
+    if (panelOpenPickLabel) {
+      const displayName =
+        tooltipNames[currentLang][panelOpenPickLabel] || panelOpenPickLabel;
+      tooltip.textContent = displayName;
+      tooltip.style.display = "block";
+      tooltip.style.left = `${lastClientX + 15}px`;
+      tooltip.style.top = `${lastClientY + 15}px`;
+    } else if (hits.length > 0 && hits[0].object.userData.label) {
       const label = hits[0].object.userData.label;
       const displayName = tooltipNames[currentLang][label] || label;
       tooltip.textContent = displayName;
@@ -867,13 +1292,22 @@ function init() {
     renderer.render(scene, camera);
   }
   animate();
+}
 
-  window.addEventListener("resize", () => {
-    camera.aspect = window.innerWidth / window.innerHeight;
-    camera.updateProjectionMatrix();
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-    renderer.setSize(window.innerWidth, window.innerHeight);
-  });
+document.getElementById("btn-en")?.addEventListener("click", () => setLang("en"));
+document.getElementById("btn-az")?.addEventListener("click", () => setLang("az"));
+
+{
+  const qs = new URLSearchParams(window.location.search);
+  const urlLang = qs.get("lang");
+  if (urlLang === "en" || urlLang === "az") {
+    setLang(urlLang);
+  } else {
+    try {
+      const lsL = localStorage.getItem("neyron_lang");
+      if (lsL === "en" || lsL === "az") setLang(lsL);
+    } catch (e) {}
+  }
 }
 
 init();

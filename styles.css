@@ -14,6 +14,41 @@ body,
   color: #e2e8f0;
 }
 
+html.atlas-day,
+html.atlas-day body,
+html.atlas-day #root {
+  background: #ffffff;
+  color: #2a1a08;
+}
+
+html.atlas-day #creator-credit {
+  color: #5c4a3a !important;
+}
+
+html.atlas-day #lang-toggle {
+  border-color: rgba(42, 26, 8, 0.22) !important;
+  background: rgba(255, 255, 255, 0.82) !important;
+}
+
+html.atlas-day #theme-toggle {
+  border-color: rgba(42, 26, 8, 0.22) !important;
+  background: rgba(255, 255, 255, 0.82) !important;
+  color: #2a1a08 !important;
+}
+
+/* Neuron scene hover part name — day: cream chip, black outline, marker-style text (matches panel desc) */
+html.atlas-day .neyron-hover-tooltip {
+  background: #fffef4 !important;
+  border: 3px solid #0a0a0a !important;
+  border-radius: 4px !important;
+  box-shadow: 6px 6px 0 rgba(10, 10, 10, 0.12) !important;
+  color: #0a0a0a !important;
+  font-weight: 600 !important;
+  -webkit-text-stroke: 0.45px #fffef4;
+  paint-order: stroke fill;
+  text-shadow: 0.03em 0.03em 0 rgba(10, 10, 10, 0.12);
+}
+
 .r3f-root {
   width: 100%;
   height: 100%;
